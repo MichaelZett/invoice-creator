@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/MichaelZett/invoice-creator/security/advisories/new
+    about: Never report a security flaw in a public issue. Use the private form.
+  - name: How to use Invoice-Creator
+    url: https://github.com/MichaelZett/invoice-creator#readme
+    about: Download, verifying the download, importing data and the number pattern are described in the README.

@@ -1,0 +1,47 @@
+name: Bug report
+description: Invoice-Creator behaves differently than described in the README
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never attach a real invoice or your data folder.** They contain bank details, tax numbers and customers.
+        Invent the data that shows the problem. Security flaws belong into
+        [private reporting](https://github.com/MichaelZett/invoice-creator/security/advisories/new).
+  - type: textarea
+    id: what-happens
+    attributes:
+      label: What happens
+      description: What you observed, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: What you entered (with invented data) and which button you clicked.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of Invoice-Creator
+      description: It is shown in the window title.
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - macOS
+        - Linux
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error message
+      render: text

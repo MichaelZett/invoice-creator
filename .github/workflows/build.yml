@@ -1,0 +1,171 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  test-and-sonar:
+    name: Test & SonarCloud
+    runs-on: ubuntu-latest
+    env:
+      # Job level: only there is the secret visible in the `if` of steps
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # Sonar needs the full history
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 25
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - name: Test
+        run: ./gradlew build
+      - name: SonarCloud
+        # Secrets are not available for fork PRs
+        if: env.SONAR_TOKEN != ''
+        run: ./gradlew sonar
+        env:
+          SONAR_ORGANIZATION: ${{ vars.SONAR_ORGANIZATION }}
+
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      is_snapshot: ${{ steps.v.outputs.is_snapshot }}
+      release: ${{ steps.v.outputs.release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: v
+        run: |
+          version=$(sed -n 's/^appVersion=//p' gradle.properties)
+          snapshot=false
+          [[ "$version" == *-SNAPSHOT ]] && snapshot=true
+          release=false
+          if [[ "$snapshot" == false && "$GITHUB_REF" == refs/heads/main && "$GITHUB_EVENT_NAME" == push ]]; then
+            release=true
+            grep -q "^## ${version} - " CHANGELOG.md || { echo "::error::CHANGELOG.md has no entry '## ${version} - <date>'"; exit 1; }
+          fi
+          {
+            echo "version=$version"
+            echo "is_snapshot=$snapshot"
+            echo "release=$release"
+          } >> "$GITHUB_OUTPUT"
+
+  package:
+    name: Package (${{ matrix.name }})
+    needs: [test-and-sonar, version]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux, os: ubuntu-latest }
+          - { name: windows, os: windows-latest }
+          - { name: macos, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 25
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - name: Build app image with jpackage
+        shell: bash
+        run: ./gradlew appImage
+      - name: Zip
+        if: needs.version.outputs.release == 'true'
+        shell: bash
+        run: |
+          cd build/app-image
+          7z a -tzip "../../invoice-creator-${{ matrix.name }}.zip" ./*
+      - name: Provide ZIP for the release
+        if: needs.version.outputs.release == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: invoice-creator-${{ matrix.name }}
+          path: invoice-creator-${{ matrix.name }}.zip
+          retention-days: 1
+          compression-level: 0 # ZIP is already compressed
+
+  release:
+    name: GitHub Release
+    # Only for non-SNAPSHOT versions pushed to main
+    if: needs.version.outputs.release == 'true' && needs.package.result == 'success'
+    needs: [package, version]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Release notes from CHANGELOG.md
+        run: |
+          awk -v h="## ${VERSION} - " 'index($0,h)==1{f=1;next} /^## /{f=0} f' CHANGELOG.md > notes.md
+          [ -s notes.md ] || { echo "::error::Empty CHANGELOG section for ${VERSION}"; exit 1; }
+      - name: Checksums and optional GPG signature
+        id: sums
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          cd dist
+          sha256sum -- *.zip > SHA256SUMS
+          files="dist/*.zip"$'\n'"dist/SHA256SUMS"
+          if [ -n "$GPG_PRIVATE_KEY" ]; then
+            echo "$GPG_PRIVATE_KEY" | gpg --batch --import
+            gpg --batch --pinentry-mode loopback --passphrase "$GPG_PASSPHRASE" \
+              --armor --detach-sign SHA256SUMS
+            files="$files"$'\n'"dist/SHA256SUMS.asc"
+          fi
+          {
+            echo "files<<EOF"
+            echo "$files"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        with:
+          tag_name: v${{ env.VERSION }}
+          name: Invoice-Creator ${{ env.VERSION }}
+          target_commitish: ${{ github.sha }}
+          body_path: notes.md
+          files: ${{ steps.sums.outputs.files }}
+
+  bump:
+    name: Next SNAPSHOT version
+    needs: [release, version]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+      - name: Increment appVersion
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          IFS=. read -r major minor patch <<< "$VERSION"
+          next="${major}.${minor}.$((patch + 1))-SNAPSHOT"
+          sed -i "s/^appVersion=.*/appVersion=${next}/" gradle.properties
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Start ${next} [skip ci]"
+          git push origin main

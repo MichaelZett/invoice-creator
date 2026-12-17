@@ -1,0 +1,192 @@
+import net.ltgt.gradle.errorprone.CheckSeverity
+
+plugins {
+    id 'application'
+    id 'jacoco'
+    id 'io.github.ben-manes.versions' version "${benManesVersionsVersion}"
+    id 'net.ltgt.errorprone' version "${errorproneGradleVersion}"
+    id 'net.ltgt.nullaway' version "${nullawayGradleVersion}"
+    id 'com.github.spotbugs' version "${spotbugsGradleVersion}"
+    id 'org.sonarqube' version "${sonarVersion}"
+}
+
+group = 'de.zettsystems'
+version = appVersion
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    errorprone "com.google.errorprone:error_prone_core:${errorproneCoreVersion}"
+    errorprone "com.uber.nullaway:nullaway:${nullawayCoreVersion}"
+
+    implementation "de.zettsystems:einvoice:${einvoiceVersion}"
+    implementation "com.fasterxml.jackson.core:jackson-databind:${jacksonVersion}"
+    // Lets EInvoiceValidator check every invoice before it is stored
+    runtimeOnly "org.mustangproject:validator:${mustangVersion}"
+    runtimeOnly "org.slf4j:slf4j-nop:${slf4jVersion}"
+
+    testImplementation platform("org.junit:junit-bom:${junitVersion}")
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testImplementation "org.assertj:assertj-core:${assertjVersion}"
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
+}
+
+application {
+    mainClass = 'de.zettsystems.invoicecreator.InvoiceCreator'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.compilerArgs << '-Werror'
+    options.errorprone.nullaway {
+        severity = CheckSeverity.ERROR
+        annotatedPackages.add('de.zettsystems.invoicecreator')
+    }
+}
+
+// The version shown in the window title (AppVersion)
+processResources {
+    def appVersion = project.version.toString()
+    inputs.property('appVersion', appVersion)
+    filesMatching('**/version.properties') {
+        expand(version: appVersion)
+    }
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+}
+
+spotbugs {
+    effort = com.github.spotbugs.snom.Effort.valueOf('MAX')
+    reportLevel = com.github.spotbugs.snom.Confidence.valueOf('LOW')
+}
+
+tasks.withType(com.github.spotbugs.snom.SpotBugsTask).configureEach {
+    reports {
+        html.required = true
+        xml.required = false
+    }
+}
+
+jacoco {
+    toolVersion = "${jacocoVersion}"
+}
+
+// The windows need a screen; their logic lives in classes that can be tested.
+def windows = ['InvoiceCreator', 'MainWindow', 'InvoicePanel', 'CustomersPanel', 'ProfilePanel', 'ItemDialog',
+               'AddressFields', 'EnumBox', 'BackgroundTask', 'Ui']
+
+jacocoTestReport {
+    dependsOn tasks.named('test')
+    reports {
+        xml.required = true
+        html.required = true
+    }
+}
+
+jacocoTestCoverageVerification {
+    dependsOn tasks.named('jacocoTestReport')
+    classDirectories.setFrom(sourceSets.main.output.classesDirs.asFileTree.matching {
+        exclude windows.collectMany { ["**/${it}.class".toString(), "**/${it}\$*.class".toString()] }
+    })
+    violationRules {
+        rule {
+            limit {
+                counter = 'LINE'
+                minimum = 0.90
+            }
+            limit {
+                counter = 'BRANCH'
+                minimum = 0.85
+            }
+        }
+    }
+}
+
+tasks.named('check') {
+    dependsOn tasks.named('jacocoTestCoverageVerification')
+}
+
+// Self-contained package per operating system: jpackage (part of the JDK) bundles the application with a
+// reduced Java runtime. It only builds for the operating system it runs on, hence the CI matrix.
+def jpackageInput = tasks.register('jpackageInput', Sync) {
+    from jar
+    from configurations.runtimeClasspath
+    into layout.buildDirectory.dir('jpackage-input')
+}
+
+// jpackage refuses to write into an existing folder
+def cleanAppImage = tasks.register('cleanAppImage', Delete) {
+    delete layout.buildDirectory.dir('app-image')
+}
+
+tasks.register('appImage', Exec) {
+    group = 'distribution'
+    description = 'Creates a self-contained app image for the current operating system'
+    dependsOn jpackageInput, cleanAppImage
+
+    commandLine 'jpackage',
+            '--type', 'app-image',
+            '--name', 'Invoice-Creator',
+            '--app-version', project.version.toString().replace('-SNAPSHOT', ''),
+            '--input', layout.buildDirectory.dir('jpackage-input').get().asFile.path,
+            '--main-jar', jar.archiveFileName.get(),
+            '--main-class', application.mainClass.get(),
+            '--dest', layout.buildDirectory.dir('app-image').get().asFile.path,
+            // jdk.localedata: without it amounts would be shown in English notation
+            '--add-modules', 'java.se,jdk.localedata,jdk.unsupported,jdk.zipfs',
+            '--jlink-options', '--strip-debug --no-header-files --no-man-pages --compress zip-9 --include-locales de,en'
+}
+
+// SONAR_ORGANIZATION (set in CI) switches to SonarQube Cloud; without it the
+// analysis goes to the local instance.
+def sonarOrganization = findProperty('sonar.organization') ?: System.getenv('SONAR_ORGANIZATION')
+
+sonar {
+    properties {
+        property 'sonar.projectKey', sonarOrganization ? 'MichaelZett_invoice-creator' : 'invoice-creator'
+        property 'sonar.projectName', 'invoice-creator'
+        property 'sonar.host.url', sonarOrganization ? 'https://sonarcloud.io' : 'http://localhost:9000'
+        if (sonarOrganization) {
+            property 'sonar.organization', sonarOrganization
+        }
+        property 'sonar.coverage.exclusions', windows.collect { "**/${it}.java" }.join(',')
+        def sonarTokenValue = findProperty('sonar.token') ?: System.getenv('SONAR_TOKEN')
+        if (sonarTokenValue) {
+            property 'sonar.token', sonarTokenValue
+        }
+    }
+}
+tasks.named('sonar') {
+    dependsOn tasks.named('jacocoTestReport')
+}
+
+// ------------------------------------------------------ dependency updates
+
+def depUpdateIsUnstable = { String version ->
+    def stable = ['RELEASE', 'FINAL', 'GA'].any { version.toUpperCase().contains(it) }
+    return !stable && !(version ==~ /^[0-9,.v-]+(-r)?$/)
+}
+def depUpdateIsMajorBump = { String current, String candidate ->
+    def cur = current.split(/[.\-]/, 2)[0]
+    def cand = candidate.split(/[.\-]/, 2)[0]
+    return cur.isInteger() && cand.isInteger() && cand.toInteger() > cur.toInteger()
+}
+dependencyUpdates {
+    rejectVersionIf { selection ->
+        (!project.hasProperty('unstable')
+                && depUpdateIsUnstable(selection.candidate.version)
+                && !depUpdateIsUnstable(selection.currentVersion)) ||
+                (!project.hasProperty('major')
+                        && depUpdateIsMajorBump(selection.currentVersion, selection.candidate.version))
+    }
+}

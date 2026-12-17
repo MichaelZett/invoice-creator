@@ -1,0 +1,8 @@
+# Changelog
+
+## Unreleased
+
+- First version: create German invoices as PDF with embedded XML (ZUGFeRD / Factur-X, EN 16931) and GiroCode.
+- Edit customers, items and your own data in the program, in German or English.
+- Invoice numbers follow your own pattern and are never used twice.
+- Import the data of the predecessor of this program.
