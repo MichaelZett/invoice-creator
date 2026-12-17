@@ -79,9 +79,9 @@ final class InvoiceService {
         }
     }
 
-    /** Invoice numbers may contain characters that are not allowed in file names. */
+    /** Invoice numbers may contain characters that are not allowed in file names. {@code 26 - AB - 006} becomes 26AB006. */
     static String fileName(Invoice invoice) {
-        String number = invoice.number().replaceAll("[^\\p{L}\\p{N}_-]+", "-");
+        String number = invoice.number().replace(" - ", "").replaceAll("[^\\p{L}\\p{N}_-]+", "-");
         return invoice.issueDate() + "_Rechnung_" + number + ".pdf";
     }
 

@@ -4,6 +4,8 @@ import de.zettsystems.einvoice.EInvoiceValidator;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
 import java.nio.file.FileAlreadyExistsException;
@@ -105,10 +107,14 @@ class InvoiceServiceTest {
                 .withMessage(Messages.get("error.customerMissing"));
     }
 
-    @Test
-    void fileNameHasNoForbiddenCharacters() throws IOException {
-        data.saveProfile(new Profile(Samples.PROFILE.address(), "1", "", Samples.PROFILE.iban(), "", "RE/{YY}: {NNN}", 0, Taxation.STANDARD));
+    @ParameterizedTest
+    @CsvSource({
+            "{YYYY}-{NNN}, 2026-001",
+            "{YY} - {CODE} - {NNN}, 26BG001",
+            "RE/{YY}: {NNN}, RE-26-001"})
+    void fileNameHasNoForbiddenCharacters(String pattern, String expected) throws IOException {
+        data.saveProfile(new Profile(Samples.PROFILE.address(), "1", "", Samples.PROFILE.iban(), "", pattern, 0, Taxation.STANDARD));
 
-        assertThat(InvoiceService.fileName(service.invoice(DRAFT, 1))).isEqualTo("2026-02-03_Rechnung_RE-26-001.pdf");
+        assertThat(InvoiceService.fileName(service.invoice(DRAFT, 1))).isEqualTo("2026-02-03_Rechnung_" + expected + ".pdf");
     }
 }
