@@ -1,4 +1,41 @@
+# Gradle
 build/
 .gradle/
+!gradle/wrapper/gradle-wrapper.jar
+
+# IDEs
 .idea/
+*.iml
+*.ipr
+*.iws
 out/
+.vscode/
+.classpath
+.project
+.settings/
+bin/
+
+# jpackage app image unpacked in the project root
+/Invoice-Creator.exe
+/Invoice-Creator/
+/app/
+/runtime/
+*.zip
+
+# Logs and temporary files
+*.log
+hs_err_pid*.log
+replay_pid*.log
+*.tmp
+*.bak
+*.swp
+
+# Operating system
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Local secrets and settings
+.env
+*.local.*
+.claude/settings.local.json
